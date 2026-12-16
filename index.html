@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Base Wallet Dashboard</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #edf3ff; background: #0c1424; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    main { width: min(100%, 600px); padding: clamp(24px, 6vw, 48px); border: 1px solid #334463; border-radius: 24px; background: #131f35; }
+    h1 { font-size: clamp(2rem, 6vw, 3rem); margin: 0; line-height: 1.08; letter-spacing: -.04em; }
+    p { color: #b6c4df; line-height: 1.5; }
+    label { display: block; font-weight: 650; margin: 20px 0 7px; }
+    input, select, button { font: inherit; border-radius: 9px; padding: 11px 12px; }
+    input, select { width: 100%; color: inherit; background: #0c1424; border: 1px solid #536481; }
+    button { cursor: pointer; font-weight: 650; color: white; border: 1px solid #628bff; background: #2856ce; }
+    button[type=button] { background: transparent; color: #c9dbff; border-color: #536481; }
+    button:disabled { opacity: .65; cursor: wait; }
+    :focus-visible { outline: 3px solid #a8c4ff; outline-offset: 3px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    #status { min-height: 1.5em; margin-bottom: 0; }
+    #status.error { color: #ffb6bc; }
+    #result { margin-top: 20px; padding: 18px; border-radius: 12px; background: #0c1424; overflow-wrap: anywhere; }
+    output { display: block; font-size: clamp(1.3rem, 4vw, 2rem); font-weight: 700; margin: 4px 0 8px; }
+    a { color: #a8c4ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Base Wallet Dashboard</h1>
+    <p>Lies den ETH-Kontostand einer öffentlichen Adresse auf Base.</p>
+    <form id="lookup">
+      <label for="network">Netzwerk</label>
+      <select id="network">
+        <option value="mainnet">Base Mainnet</option>
+        <option value="sepolia">Base Sepolia (Testnetz)</option>
+      </select>
+      <label for="address">Öffentliche Wallet- oder Vertragsadresse</label>
+      <input id="address" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <div class="actions">
+        <button id="submit" type="submit">Kontostand abrufen</button>
+        <button id="demo" type="button">Beispieladresse laden</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="result" hidden aria-labelledby="result-label">
+      <span id="result-label"></span>
+      <output id="balance" for="network address"></output>
+      <a id="explorer" target="_blank" rel="noopener noreferrer">Adresse auf BaseScan ansehen</a>
+    </section>
+  </main>
+  <script>
+    const networks = {
+      mainnet: { name: 'Base Mainnet', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org' },
+      sepolia: { name: 'Base Sepolia', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org' }
+    };
+    const demoAddress = '0x4200000000000000000000000000000000000006';
+    const get = id => document.getElementById(id);
+    const form = get('lookup');
+    const network = get('network');
+    const address = get('address');
+    const submit = get('submit');
+    const demo = get('demo');
+    const status = get('status');
+    const result = get('result');
+
+    function formatEth(hex) {
+      const wei = BigInt(hex);
+      const unit = 10n ** 18n;
+      const integer = (wei / unit).toLocaleString('de-DE');
+      const fraction = (wei % unit).toString().padStart(18, '0').replace(/0+$/, '');
+      return fraction ? integer + ',' + fraction : integer;
+    }
+
+    function showStatus(message, isError = false) {
+      status.textContent = message;
+      status.classList.toggle('error', isError);
+    }
+
+    function clearResult() {
+      result.hidden = true;
+      showStatus('');
+    }
+    network.addEventListener('change', clearResult);
+    address.addEventListener('input', clearResult);
+    demo.addEventListener('click', () => {
+      address.value = demoAddress;
+      form.requestSubmit();
+    });
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      clearResult();
+      const value = address.value.trim();
+      if (!/^0x[0-9a-f]{40}$/i.test(value)) {
+        showStatus('Gib eine Adresse mit 0x und 40 Hexadezimalzeichen ein.', true);
+        address.focus();
+        return;
+      }
+
+      const selected = networks[network.value];
+      for (const control of [address, network, submit, demo]) control.disabled = true;
+      showStatus('Kontostand wird geladen …');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      try {
+        const response = await fetch(selected.rpc, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [value.toLowerCase(), 'latest'] }),
+          signal: controller.signal
+        });
+        if (!response.ok) throw new Error('RPC HTTP ' + response.status);
+        const data = await response.json();
+        if (typeof data.result !== 'string' || !/^0x[0-9a-f]+$/i.test(data.result)) {
+          throw new Error('Ungültige RPC-Antwort');
+        }
+
+        get('result-label').textContent = selected.name;
+        get('balance').textContent = formatEth(data.result) + ' ETH';
+        get('explorer').href = selected.explorer + '/address/' + value;
+        result.hidden = false;
+        showStatus('Kontostand geladen.');
+      } catch {
+        showStatus('Abfrage fehlgeschlagen. Prüfe deine Verbindung und versuche es erneut.', true);
+      } finally {
+        clearTimeout(timeout);
+        for (const control of [address, network, submit, demo]) control.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
