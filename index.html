@@ -25,12 +25,19 @@
     #result { margin-top: 20px; padding: 18px; border-radius: 12px; background: #0c1424; overflow-wrap: anywhere; }
     output { display: block; font-size: clamp(1.3rem, 4vw, 2rem); font-weight: 700; margin: 4px 0 8px; }
     a { color: #a8c4ff; }
+    h2 { font-size: 1.15rem; margin-bottom: 8px; }
+    section + section { margin-top: 20px; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { padding: 11px 0; border-top: 1px solid #334463; overflow-wrap: anywhere; }
+    .transaction-meta { display: block; color: #b6c4df; font-size: .9rem; margin-top: 4px; }
+    #favorites button { margin: 3px 6px 3px 0; overflow-wrap: anywhere; }
+    #favorite-status:empty { display: none; }
   </style>
 </head>
 <body>
   <main>
     <h1>Base Wallet Dashboard</h1>
-    <p>Lies den ETH-Kontostand einer öffentlichen Adresse auf Base.</p>
+    <p>ETH-Kontostand und letzte Transaktionen einer öffentlichen Adresse auf Base.</p>
     <form id="lookup">
       <label for="network">Netzwerk</label>
       <select id="network">
@@ -42,19 +49,31 @@
       <div class="actions">
         <button id="submit" type="submit">Kontostand abrufen</button>
         <button id="demo" type="button">Beispieladresse laden</button>
+        <button id="save-favorite" type="button">Als Favorit speichern</button>
       </div>
     </form>
+    <p id="favorite-status" role="status"></p>
+    <section id="favorites-panel" hidden aria-labelledby="favorites-title">
+      <h2 id="favorites-title">Favoriten auf diesem Gerät</h2>
+      <ul id="favorites"></ul>
+    </section>
     <p id="status" role="status"></p>
     <section id="result" hidden aria-labelledby="result-label">
       <span id="result-label"></span>
       <output id="balance" for="network address"></output>
       <a id="explorer" target="_blank" rel="noopener noreferrer">Adresse auf BaseScan ansehen</a>
     </section>
+    <section id="history" hidden aria-labelledby="history-title">
+      <h2 id="history-title">Letzte 5 Transaktionen</h2>
+      <p id="history-status" role="status"></p>
+      <ul id="transactions"></ul>
+      <a id="history-explorer" target="_blank" rel="noopener noreferrer">Alle Transaktionen auf BaseScan</a>
+    </section>
   </main>
   <script>
     const networks = {
-      mainnet: { name: 'Base Mainnet', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org' },
-      sepolia: { name: 'Base Sepolia', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org' }
+      mainnet: { name: 'Base Mainnet', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org', history: 'https://base.blockscout.com' },
+      sepolia: { name: 'Base Sepolia', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org', history: 'https://base-sepolia.blockscout.com' }
     };
     const demoAddress = '0x4200000000000000000000000000000000000006';
     const get = id => document.getElementById(id);
@@ -65,6 +84,112 @@
     const demo = get('demo');
     const status = get('status');
     const result = get('result');
+    const historyPanel = get('history');
+    const transactions = get('transactions');
+    const historyStatus = get('history-status');
+    const favoriteList = get('favorites');
+    const favoriteStatus = get('favorite-status');
+    const storageKey = 'base-wallet-dashboard:favorites:v1';
+    const isAddress = value => typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value);
+    const short = value => value.slice(0, 8) + '…' + value.slice(-4);
+    let favorites = [];
+    let loading = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+      if (Array.isArray(saved)) {
+        favorites = saved.filter(item => item && Object.hasOwn(networks, item.network) && isAddress(item.address));
+      }
+    } catch {
+      favoriteStatus.textContent = 'Gespeicherte Favoriten sind in diesem Browser nicht verfügbar.';
+    }
+
+    function saveFavorites(next, message) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        favoriteStatus.textContent = 'Der Browser konnte die Änderung nicht speichern.';
+        return;
+      }
+      favorites = next;
+      favoriteStatus.textContent = message;
+      renderFavorites();
+    }
+
+    function renderFavorites() {
+      favoriteList.replaceChildren();
+      get('favorites-panel').hidden = favorites.length === 0;
+      for (const [index, item] of favorites.entries()) {
+        const row = document.createElement('li');
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.disabled = loading;
+        open.textContent = networks[item.network].name + ' · ' + short(item.address);
+        open.title = item.address;
+        open.onclick = () => {
+          if (loading) return;
+          network.value = item.network;
+          address.value = item.address;
+          form.requestSubmit();
+        };
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Entfernen';
+        remove.setAttribute('aria-label', 'Favorit ' + short(item.address) + ' entfernen');
+        remove.onclick = () => saveFavorites(favorites.filter((_, position) => position !== index), 'Favorit entfernt.');
+        row.append(open, remove);
+        favoriteList.append(row);
+      }
+    }
+    get('save-favorite').onclick = () => {
+      const value = address.value.trim().toLowerCase();
+      if (!isAddress(value)) {
+        favoriteStatus.textContent = 'Gib zuerst eine gültige Adresse ein.';
+        address.focus();
+        return;
+      }
+      if (favorites.some(item => item.network === network.value && item.address === value)) {
+        favoriteStatus.textContent = 'Diese Adresse ist für das Netzwerk bereits gespeichert.';
+        return;
+      }
+      saveFavorites([...favorites, { network: network.value, address: value }], 'Favorit gespeichert.');
+    };
+    renderFavorites();
+
+    async function loadTransactions(selected, value, signal) {
+      try {
+        const response = await fetch(selected.history + '/api/v2/addresses/' + value + '/transactions', { signal });
+        if (!response.ok) throw new Error('Transaktionsdienst nicht verfügbar');
+        const data = await response.json();
+        if (!Array.isArray(data.items)) throw new Error('Ungültige Transaktionsliste');
+        for (const tx of data.items.slice(0, 5)) {
+          if (!tx || !/^0x[0-9a-f]{64}$/i.test(tx.hash)) continue;
+          const from = tx.from?.hash?.toLowerCase();
+          const to = tx.to?.hash?.toLowerCase();
+          const direction = from === value && to === value ? 'An eigene Adresse'
+            : from === value ? 'Ausgehend' : to === value ? 'Eingehend' : 'Transaktion';
+          const amount = typeof tx.value === 'string' && /^\d+$/.test(tx.value) ? formatEth(tx.value) + ' ETH' : 'ETH-Wert unbekannt';
+          const date = new Date(tx.timestamp || NaN);
+          const parts = [direction, amount];
+          if (tx.status === 'error') parts.push('Fehlgeschlagen');
+          if (tx.status === 'pending') parts.push('Ausstehend');
+          if (!Number.isNaN(date.getTime())) parts.push(date.toLocaleString('de-DE'));
+          const row = document.createElement('li');
+          const link = document.createElement('a');
+          link.href = selected.explorer + '/tx/' + tx.hash;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = short(tx.hash);
+          const details = document.createElement('span');
+          details.className = 'transaction-meta';
+          details.textContent = parts.join(' · ');
+          row.append(link, details);
+          transactions.append(row);
+        }
+        historyStatus.textContent = transactions.childElementCount ? '' : 'Keine Transaktionen gefunden.';
+      } catch {
+        historyStatus.textContent = 'Die Transaktionsliste ist gerade nicht verfügbar.';
+      }
+    }
 
     function formatEth(hex) {
       const wei = BigInt(hex);
@@ -81,6 +206,8 @@
 
     function clearResult() {
       result.hidden = true;
+      historyPanel.hidden = true;
+      transactions.replaceChildren();
       showStatus('');
     }
     network.addEventListener('change', clearResult);
@@ -92,9 +219,10 @@
 
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      if (loading) return;
       clearResult();
-      const value = address.value.trim();
-      if (!/^0x[0-9a-f]{40}$/i.test(value)) {
+      const value = address.value.trim().toLowerCase();
+      if (!isAddress(value)) {
         showStatus('Gib eine Adresse mit 0x und 40 Hexadezimalzeichen ein.', true);
         address.focus();
         return;
@@ -102,9 +230,15 @@
 
       const selected = networks[network.value];
       for (const control of [address, network, submit, demo]) control.disabled = true;
+      loading = true;
+      renderFavorites();
       showStatus('Kontostand wird geladen …');
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
+      historyPanel.hidden = false;
+      historyStatus.textContent = 'Transaktionen werden geladen …';
+      get('history-explorer').href = selected.explorer + '/address/' + value + '#transactions';
+      const historyRequest = loadTransactions(selected, value, controller.signal);
       try {
         const response = await fetch(selected.rpc, {
           method: 'POST',
@@ -126,8 +260,11 @@
       } catch {
         showStatus('Abfrage fehlgeschlagen. Prüfe deine Verbindung und versuche es erneut.', true);
       } finally {
+        await historyRequest;
         clearTimeout(timeout);
+        loading = false;
         for (const control of [address, network, submit, demo]) control.disabled = false;
+        renderFavorites();
       }
     });
   </script>
